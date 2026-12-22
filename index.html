@@ -661,7 +661,7 @@ function renderPanel(s) {
     <p class="hint">Play the whole story from the beginning and follow your transcription. Fix anything you're unsure about. Listen closely for the small words: <i>a, the, to, of, it's, don't, that</i>.</p>
     ${playerHTML()}${answerBox}${nextRow(k)}`;
   if (k === 3) P.innerHTML = `<h3>Round 4: Compare</h3>
-    <p class="hint">Check your transcription against the text. Look at the words you missed. Were they small words? Words linked together? New words you didn't know?</p>
+    <p class="hint">Check your transcription against the text. Look at the words you missed. Were they small words? Words linked together? New words you didn't know? Numbers can be words or digits, and Canadian, American or British spelling is fine.</p>
     ${answerBox}<div class="actions"><button class="btn gold" id="check">Check my transcription</button></div><div id="result"></div><div class="cats"><h4>Why did you miss it?</h4><p class="hint">For each word or phrase you missed, decide which kind of mistake it was. Over time, this shows you what to practise.</p><ol type="A"><li><b>New vocabulary:</b> you didn't know the word.</li><li><b>Known word, not recognized:</b> you know it when you read it, but you didn't hear it.</li><li><b>Connected speech:</b> words were linked or shortened, like “wanna” or “gotta.”</li><li><b>Small words:</b> you missed little words like “a,” “the,” “to” or “of.”</li><li><b>Meaning:</b> you heard every word, but misunderstood what the person meant.</li></ol></div>${nextRow(k)}`;
   if (k === 4) P.innerHTML = `<h3>Round 5: Shadow</h3>
     <p class="hint">Now the text is visible. Follow the highlight while the voices speak, and tap any sentence to hear it from there. Then play it again and speak along with the voices, at the same time, copying their rhythm and the small words.</p>
@@ -687,17 +687,81 @@ function renderPanel(s) {
 
 /* ---------- transcription check ---------- */
 const norm = w => w.toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9'éãçõáíóúâêô½%]/g, "").replace(/^'+|'+$/g, "");
-function tokens(t) { return t.replace(/[“”]/g, '"').replace(/—|–/g, " ").split(/\s+/).filter(Boolean).map(w => ({ raw: w, n: norm(w) })).filter(x => x.n); }
+/* Marking accepts any correct way to write the same words: numbers as words or digits, Canadian,
+   American or British spelling, OK/okay, and with or without hyphens. "c" is the form compared. */
+const SPELLINGS = [[/(col|fav|neighb|lab|hon|behavi|flav|harb|hum|rum|endeav|od|sav|parl)our/, "$1or"], [/(cent|theat|lit|fib|kilomet|centimet|millimet)re(s|d)?$/, "$1er$2"], [/^metre(s?)$/, "meter$1"],
+  [/licenc/, "licens"], [/practis/, "practic"], [/(def|off)ence/, "$1ense"], [/cheque/, "check"], [/^grey/, "gray"], [/programme(s?)$/, "program$1"], [/(catal|dial)ogue/, "$1og"], [/^storey(s?)$/, (m, s) => s ? "stories" : "story"],
+  [/(travel|cancel|label|model|counsel|fuel|total|signal)l(ed|ing|er|ers|ation|ations|ations)$/, "$1$2"], [/^jewellery$/, "jewelry"], [/^(enrol|fulfil)l?(s|ment|ments)?$/, "$1$2"], [/analys(e|ed|ing)$/, "analyz$1"],
+  [/(apolog|real|organ|recogn|memor|minim|maxim|critic|special|summar|priorit|final|general|util|emphas|custom|familiar|author|normal|personal|standard|categor)is(e|ed|es|ing|er|ers|ation|ations)$/, "$1iz$2"],
+  [/^ok$/, "okay"], [/^alright$/, "allright"], [/^dr$/, "doctor"], [/^(mhmm?|mmhm)$/, "mmhmm"], [/^hm+$/, "hmm"]];
+const canonOne = w => SPELLINGS.reduce((x, [a, b]) => x.replace(a, b), w);
+const JOINED = new Set(["percent", "allright"]);
+const NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fourty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const ORD = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10, eleventh: 11, twelfth: 12, thirteenth: 13, fourteenth: 14, fifteenth: 15, sixteenth: 16, seventeenth: 17, eighteenth: 18, nineteenth: 19, twentieth: 20, thirtieth: 30 };
+const MULT = { hundred: 100, thousand: 1000, million: 1e6, billion: 1e9 };
+const isNum = p => p in NUM || p in ORD || p in MULT || p === "oh" || p === "zero" || p === "point" || /^\d/.test(p);
+/* "five hundred and twenty", "twenty twenty-six", "six-oh-four", "23rd" -> one string of digits */
+function numKey(ps) {
+  if (!ps.some(isNum) || ps[0] === "and" || ps[0] === "point" || /^(and|a|point)$/.test(ps[ps.length - 1])) return null;
+  let out = "", tot = 0, v = null, room = 0;
+  const flush = () => { if (v !== null || tot) out += tot + (v || 0); tot = 0; v = null; room = 0; };
+  const add = n => { if (v !== null && n < room) v += n; else if (v === null && tot && n < 1000) v = n; else { flush(); v = n; } room = n >= 20 && n < 100 ? 10 : 0; };
+  for (let i = 0; i < ps.length; i++) {
+    const p = ps[i];
+    if (p in NUM) add(NUM[p]);
+    else if (p in ORD) { add(ORD[p]); flush(); out += "th"; }
+    else if (p === "hundred") { if (v === null || v > 99) return null; v *= 100; room = 100; }
+    else if (p in MULT) { if (v === null) return null; tot += v * MULT[p]; v = null; }
+    else if (p === "a") { if (!(ps[i + 1] in MULT)) return null; flush(); v = 1; }
+    else if (p === "and") { if (!(room === 100 || (v === null && tot))) return null; }
+    else if (p === "oh" || p === "zero") { flush(); out += "0"; }
+    else if (p === "point") { flush(); out += "."; }
+    else if (/^\d+(st|nd|rd|th)$/.test(p)) { flush(); out += parseInt(p) + "th"; }
+    else if (/^\d+$/.test(p)) { flush(); if (ps[i + 1] in MULT) v = +p; else out += p; }
+    else if (/^[\d.]+$/.test(p)) { flush(); out += p; }
+    else if (/^[a-z]$/.test(p)) { flush(); out += p; }
+    else return null;
+  }
+  flush(); return out;
+}
+/* what the student may type with symbols: $500, 20%, 3pm, & */
+const unsymbol = t => t.replace(/\$\s?(\d[\d,.]*\d|\d)(\s?(?:hundred|thousand|million|billion))?/gi, "$1$2 dollars").replace(/(\d)\s?%/g, "$1 percent").replace(/(\d)\s?([ap])\.?m\b/gi, "$1 $2m").replace(/\bT\s?(?:&|and)\s?T\b/g, "T&T").replace(/\s&\s/g, " and ");
+const numParts = raw => {
+  const w = raw.toLowerCase().replace(/[’‘]/g, "'").replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "").replace(/(\d),(?=\d{3}\b)/g, "$1").replace(/^(\d{1,2}):00$/, "$1").replace(/(\d)[:/](?=\d)/g, "$1").replace(/^(\d+)\.(\d\d)$/, "$1$2");
+  return w.split("-").flatMap(p => /^\d+(st|nd|rd|th)$/.test(p) || !/\d/.test(p) || /^[\d.]+$/.test(p) ? [p] : p.match(/\d+|[a-z]+/g) || [p]).filter(Boolean);
+};
+const canon = raw => raw.split("-").map(p => canonOne(norm(p))).join("");
+/* every way the words starting at each position could be read: [how many words, key] */
+function readings(T) {
+  return T.map((_, i) => {
+    const R = []; let ps = [], j = i;
+    for (; j < T.length && j - i < 14; j++) {
+      const p = T[j].p; if (!p.every(x => isNum(x) || /^(and|a|et|[a-z])$/.test(x))) break;
+      ps = ps.concat(p); const k = numKey(ps);
+      if (k) { R.push([j - i + 1, "#" + k]); let tail = ""; for (let q = 1; q <= 2 && T[j + q] && T[j + q].p.length === 1; q++) { tail += "_" + T[j + q].c; R.push([j - i + 1 + q, "#" + k + tail]); } }
+    }
+    const own = T[i].p;
+    if (own.length > 1 && isNum(own[0])) { let q = own.length; while (q > 1 && !numKey(own.slice(0, q))) q--; const k = numKey(own.slice(0, q)); if (k && q < own.length) R.push([1, "#" + k + own.slice(q).map(x => "_" + canonOne(x)).join("")]); }
+    if (/[^\W_]-[^\W_]/.test(T[i].raw) || /[à-ÿ]-|-[à-ÿ]/i.test(T[i].raw) || JOINED.has(T[i].c)) R.push([1, "=" + T[i].c]);
+    let s = T[i].c, single = s.length === 1;
+    for (let q = 1; q < 20 && T[i + q]; q++) { s += T[i + q].c; single = single && T[i + q].c.length === 1; if (q < 5 || single) R.push([q + 1, "=" + s]); else break; }
+    return R;
+  });
+}
+function tokens(t) { return t.replace(/[“”]/g, '"').replace(/—|–/g, " ").split(/\s+/).filter(Boolean).map(w => ({ raw: w, n: norm(w), c: canon(w), p: numParts(w) })).filter(x => x.n); }
 function check(s) {
-  const FULL = tokens(fullText(s)), B = tokens(ST.answer);
+  const FULL = tokens(fullText(s)), B = tokens(unsymbol(ST.answer));
   if (!B.length) { $("#result").innerHTML = `<div class="result"><p>Your transcription is empty. Go back to round 2, write what you hear, and then check it here.</p></div>`; return; }
   const reach = Math.min(FULL.length, Math.round(B.length * 1.6) + 15);
   const A = FULL.slice(0, reach), tail = FULL.slice(reach), n = A.length, m = B.length;
+  const RA = readings(A), RB = readings(B).map(r => { const m = new Map(); r.forEach(([q, k]) => { if (!m.has(k)) m.set(k, q); }); return m; });
   const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i].n === B[j].n ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const link = (i, j) => { let best = A[i].c === B[j].c ? [1, 1] : null; for (const [p, k] of RA[i]) { const q = RB[j].get(k); if (q && (k[0] === "#" || p === 1 || q === 1) && (!best || p + L[i + p][j + q] > best[0] + L[i + best[0]][j + best[1]])) best = [p, q]; } return best; };
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) { const b = link(i, j); L[i][j] = Math.max(L[i + 1][j], L[i][j + 1], b ? b[0] + L[i + b[0]][j + b[1]] : 0); }
   const ops = []; let i = 0, j = 0;
   while (i < n || j < m) {
-    if (i < n && j < m && A[i].n === B[j].n) { ops.push(["same", i]); i++; j++; }
+    const b = i < n && j < m ? link(i, j) : null;
+    if (b && b[0] + L[i + b[0]][j + b[1]] === L[i][j]) { for (let x = 0; x < b[0]; x++) ops.push(["same", i + x]); i += b[0]; j += b[1]; }
     else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) { ops.push(["extra", j]); j++; }
     else { ops.push(["miss", i]); i++; }
   }
@@ -773,7 +837,7 @@ window.addEventListener("beforeunload", () => { if ("speechSynthesis" in window)
 renderProgress();
 route();
 </script>
-<p class="ec-home" style="margin:0;padding:28px 16px 36px;text-align:center;font:13px/1.5 system-ui,-apple-system,sans-serif;opacity:.75">A free resource from <a href="https://executiveclass.ca/" style="color:inherit">Executive Class</a> · Ron Taylor</p>
+<p class="ec-home" style="margin:0;padding:28px 16px 36px;text-align:center;font:13px/1.5 system-ui,-apple-system,sans-serif;opacity:.75">A free resource from <a href="https://executiveclass.ca/" style="color:inherit">Executive Class</a> · Ron Taylor<br><a href="https://executiveclass.ca/ebooks/#labs" style="color:inherit">More free Listening Labs</a> · <a href="https://executiveclass.ca/ebooks/" style="color:inherit">Free ebook library</a></p>
 <script data-goatcounter="https://executiveclass.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>
